@@ -50,8 +50,10 @@ def _jwt_with_exp(exp_epoch: int) -> str:
     return f"h.{encoded}.s"
 
 
-
-
+@pytest.fixture(autouse=True)
+def _disable_shared_codex_cli_auth_unless_tested(monkeypatch):
+    """Keep legacy auth-store tests hermetic despite a real local Codex login."""
+    monkeypatch.setenv("HERMES_CODEX_SHARED_AUTH", "0")
 
 
 def test_resolve_codex_runtime_credentials_missing_access_token(tmp_path, monkeypatch):
