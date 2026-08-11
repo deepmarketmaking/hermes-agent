@@ -270,6 +270,30 @@ def save_goal(session_id: str, state: GoalState) -> None:
         logger.debug("GoalManager: set_meta failed: %s", exc)
 
 
+def propagate_goal_to_compression_child(
+    parent_session_id: str,
+    child_session_id: str,
+) -> bool:
+    """Carry standing goal state across a compression session rotation.
+
+    Compression creates a new physical session while preserving one logical
+    conversation. Goal state is keyed by physical ``session_id``, so leaving
+    it on the parent silently disables the post-turn goal judge after the
+    gateway advances to the child. Copy the complete state (including turn
+    budget, subgoals, pause status, and judge diagnostics) without overwriting
+    a child that already has explicit goal state.
+    """
+    if not parent_session_id or not child_session_id:
+        return False
+    if load_goal(child_session_id) is not None:
+        return False
+    state = load_goal(parent_session_id)
+    if state is None:
+        return False
+    save_goal(child_session_id, state)
+    return True
+
+
 def clear_goal(session_id: str) -> None:
     """Mark a goal cleared in the DB (preserved for audit, status=cleared)."""
     state = load_goal(session_id)

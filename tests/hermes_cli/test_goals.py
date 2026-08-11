@@ -252,6 +252,48 @@ class TestGoalManager:
         assert mgr2.state.goal == "do the thing"
         assert mgr2.is_active()
 
+    def test_compression_child_inherits_complete_goal_state(self, hermes_home):
+        from hermes_cli.goals import (
+            GoalManager,
+            propagate_goal_to_compression_child,
+            save_goal,
+        )
+
+        parent = GoalManager(session_id="compression-parent", default_max_turns=40)
+        parent.set("finish the deployment")
+        parent.add_subgoal("verify readiness")
+        assert parent.state is not None
+        parent.state.turns_used = 9
+        parent.state.last_reason = "worker callback still pending"
+        save_goal(parent.session_id, parent.state)
+
+        assert propagate_goal_to_compression_child(
+            "compression-parent", "compression-child"
+        ) is True
+
+        child = GoalManager(session_id="compression-child")
+        assert child.state is not None
+        assert child.state.goal == "finish the deployment"
+        assert child.state.subgoals == ["verify readiness"]
+        assert child.state.turns_used == 9
+        assert child.state.max_turns == 40
+        assert child.state.last_reason == "worker callback still pending"
+        assert child.is_active()
+
+    def test_compression_propagation_never_overwrites_child_goal(self, hermes_home):
+        from hermes_cli.goals import GoalManager, propagate_goal_to_compression_child
+
+        GoalManager(session_id="compression-parent-2").set("parent goal")
+        child = GoalManager(session_id="compression-child-2")
+        child.set("explicit child goal")
+
+        assert propagate_goal_to_compression_child(
+            "compression-parent-2", "compression-child-2"
+        ) is False
+        reloaded = GoalManager(session_id="compression-child-2")
+        assert reloaded.state is not None
+        assert reloaded.state.goal == "explicit child goal"
+
     def test_evaluate_after_turn_done(self, hermes_home):
         """Judge says done → status=done, no continuation."""
         from hermes_cli import goals

@@ -522,6 +522,19 @@ def compress_context(
                 parent_session_id=old_session_id,
             )
             agent._session_db_created = True
+            # A compression split is a physical session rotation, not a new
+            # logical conversation. Preserve any standing /goal so the
+            # gateway's post-turn judge can continue automatically after it
+            # advances session_entry.session_id to this child.
+            try:
+                from hermes_cli.goals import propagate_goal_to_compression_child
+
+                propagate_goal_to_compression_child(old_session_id, agent.session_id)
+            except Exception as goal_error:
+                logger.debug(
+                    "Could not propagate goal state on compression: %s",
+                    goal_error,
+                )
             # Auto-number the title for the continuation session
             if old_title:
                 try:
