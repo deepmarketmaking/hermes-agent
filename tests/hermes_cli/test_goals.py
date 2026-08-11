@@ -270,6 +270,66 @@ class TestMigrateGoalToSession:
         save_goal("c3", GoalState(goal="child already has one"))
         assert migrate_goal_to_session("p3", "c3") is False
         assert load_goal("c3").goal == "child already has one"
+    def test_recovers_goal_from_interrupted_compression_lineage(self, monkeypatch):
+        """A child missing its eager migration repairs itself from a compression parent."""
+        from hermes_cli import goals
+        from hermes_cli.goals import GoalState, load_goal, save_goal
+
+        class FakeDB:
+            def __init__(self):
+                self.meta = {}
+                self.sessions = {
+                    "parent": {"id": "parent", "parent_session_id": None, "end_reason": "compression"},
+                    "child": {"id": "child", "parent_session_id": "parent", "end_reason": None},
+                }
+
+            def get_meta(self, key):
+                return self.meta.get(key)
+
+            def set_meta(self, key, value):
+                self.meta[key] = value
+
+            def get_session(self, session_id):
+                return self.sessions.get(session_id)
+
+        db = FakeDB()
+        monkeypatch.setattr(goals, "_get_session_db", lambda: db)
+        save_goal("parent", GoalState(goal="finish deployment", turns_used=7, max_turns=40))
+
+        recovered = load_goal("child")
+        assert recovered is not None
+        assert recovered.goal == "finish deployment"
+        assert recovered.turns_used == 7
+        parent = load_goal("parent")
+        child = load_goal("child")
+        assert parent is not None and parent.status == "cleared"
+        assert child is not None and child.status == "active"
+
+    def test_does_not_inherit_from_non_compression_parent(self, monkeypatch):
+        from hermes_cli import goals
+        from hermes_cli.goals import GoalState, load_goal, save_goal
+
+        class FakeDB:
+            def __init__(self):
+                self.meta = {}
+                self.sessions = {
+                    "parent": {"id": "parent", "parent_session_id": None, "end_reason": "completed"},
+                    "child": {"id": "child", "parent_session_id": "parent", "end_reason": None},
+                }
+
+            def get_meta(self, key):
+                return self.meta.get(key)
+
+            def set_meta(self, key, value):
+                self.meta[key] = value
+
+            def get_session(self, session_id):
+                return self.sessions.get(session_id)
+
+        db = FakeDB()
+        monkeypatch.setattr(goals, "_get_session_db", lambda: db)
+        save_goal("parent", GoalState(goal="must not leak"))
+        assert load_goal("child") is None
 
 
 class TestGoalManagerSubgoals:

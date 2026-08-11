@@ -533,13 +533,8 @@ def _get_session_db() -> Optional[Any]:
     return db
 
 
-def load_goal(session_id: str) -> Optional[GoalState]:
-    """Load the goal for a session, or None if none exists."""
-    if not session_id:
-        return None
-    db = _get_session_db()
-    if db is None:
-        return None
+def _load_goal_from_db(db: Any, session_id: str) -> Optional[GoalState]:
+    """Read one physical session's goal row without following lineage."""
     try:
         raw = db.get_meta(_meta_key(session_id))
     except Exception as exc:
@@ -552,6 +547,54 @@ def load_goal(session_id: str) -> Optional[GoalState]:
     except Exception as exc:
         logger.warning("GoalManager: could not parse stored goal for %s: %s", session_id, exc)
         return None
+
+
+def load_goal(session_id: str) -> Optional[GoalState]:
+    """Load a goal, recovering one lost across compression rotation if needed.
+
+    Normal compression eagerly migrates the goal to its child.  The bounded
+    lineage recovery below protects already-running gateways and interrupted
+    rotations: only parent links whose parent ended via ``compression`` are
+    followed, so delegation and ordinary session ancestry cannot inherit a
+    goal accidentally.  When recovery finds an active ancestor, it repairs the
+    physical rows immediately so future reads remain flat and unambiguous.
+    """
+    if not session_id:
+        return None
+    db = _get_session_db()
+    if db is None:
+        return None
+    direct = _load_goal_from_db(db, session_id)
+    if direct is not None:
+        return direct
+
+    current_id = session_id
+    for _ in range(32):
+        try:
+            child = db.get_session(current_id)
+        except Exception as exc:
+            logger.debug("GoalManager: lineage lookup failed: %s", exc)
+            return None
+        parent_id = (child or {}).get("parent_session_id")
+        if not parent_id:
+            return None
+        try:
+            parent = db.get_session(parent_id)
+        except Exception as exc:
+            logger.debug("GoalManager: parent lookup failed: %s", exc)
+            return None
+        if not parent or parent.get("end_reason") != "compression":
+            return None
+        ancestor_goal = _load_goal_from_db(db, parent_id)
+        if ancestor_goal is not None and ancestor_goal.status != "cleared":
+            # Repair the missing migration without leaving two active physical
+            # rows for the same logical conversation.
+            save_goal(session_id, ancestor_goal)
+            clear_goal(parent_id)
+            return ancestor_goal
+        current_id = parent_id
+    logger.warning("GoalManager: compression lineage exceeded recovery bound for %s", session_id)
+    return None
 
 
 def save_goal(session_id: str, state: GoalState) -> None:
