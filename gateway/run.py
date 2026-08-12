@@ -15577,10 +15577,18 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 # Skip for empty responses (interrupted / errored) — the
                 # judge would almost always say "continue" and we'd loop
                 # on error. Let the user drive the next turn.
+                # Streaming delivery returns ``None`` below to prevent the
+                # adapter from sending the completed response a second time.
+                # That must not suppress the standing-goal judge: preserve the
+                # response on the event before taking that return path and use
+                # it here when the handler result is intentionally empty.
+                if not _final_text:
+                    _final_text = str(getattr(event, "_goal_final_response", "") or "")
                 if _final_text.strip():
                     try:
                         session_entry = await self.async_session_store.get_or_create_session(source)
                     except Exception:
+                        logger.exception("goal continuation: session lookup failed")
                         session_entry = None
                     if session_entry is not None:
                         await self._post_turn_goal_continuation(
@@ -15588,8 +15596,20 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                             source=source,
                             final_response=_final_text,
                         )
-            except Exception as _goal_exc:
-                logger.debug("goal continuation hook failed: %s", _goal_exc)
+            except Exception:
+                # Goal-continuation failures must be diagnosable and visible.
+                # Do not let one break ordinary message delivery, but retain
+                # the traceback *and* tell the user that no follow-up was
+                # queued — otherwise an active /goal appears to stall.
+                logger.exception("goal continuation hook failed")
+                try:
+                    await self._defer_goal_status_notice_after_delivery(
+                        source,
+                        "⚠️ Standing-goal continuation failed; no follow-up was queued. "
+                        "The gateway logged the traceback for diagnosis.",
+                    )
+                except Exception:
+                    logger.exception("goal continuation: failure notice could not be delivered")
             return _agent_result
         finally:
             # MoA one-shot restore must run on EVERY exit path, not just
@@ -18008,6 +18028,10 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                             )
                     except Exception as _e:
                         logger.debug("trailing footer send failed: %s", _e)
+                # The outer post-turn /goal hook receives ``None`` for this
+                # streaming-delivery path. Retain the completed response on
+                # the event so it can still judge and enqueue continuation.
+                event._goal_final_response = response
                 return None
 
             return response
